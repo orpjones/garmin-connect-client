@@ -51,6 +51,23 @@ const restoredClient = fromSession(sessionData);
 const activities = await restoredClient.getActivities();
 ```
 
+### DNS resolution
+
+The SSO login runs over libcurl, whose bundled resolver fails in some container DNS setups. By default the library resolves Garmin's SSO hosts with Node's `dns.lookup` and pins the results into curl. You can supply your own resolver, or opt out:
+
+```typescript
+// Custom resolver: return IPv4/IPv6 addresses for the hostname
+await login({ username, password, resolveHost: async host => myDnsLookup(host) });
+
+// Opt out: let libcurl resolve hosts itself
+await login({ username, password, resolveHost: false });
+
+// When resuming an MFA login, pass the same options again
+await login(pending, mfaCode, { resolveHost: async host => myDnsLookup(host) });
+```
+
+If a lookup fails, curl falls back to its own resolver for that host.
+
 **Security**: Session data contains OAuth tokens and cookies. It should be treated like a password and stored securely.
 
 ### Golf Activities

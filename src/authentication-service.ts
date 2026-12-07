@@ -3,14 +3,18 @@
 // Orchestrates the SSO embed login flow:
 //   1. Drives steps 1–4 (embed → signin → credentials → MFA) over CurlClient
 //      so Cloudflare accepts the request.
+//      SSO hostnames are resolved with Node's DNS by default and pinned into
+//      curl (see host-resolution.ts); `LoginOptions.resolveHost` overrides this.
 //   2. The resulting service ticket is exchanged for an OAuth2 bearer token
 //      via the device-identity endpoint (diauth.garmin.com).
 
 import { parseCsrfToken, parseSsoPostResponse, type SsoPostResult } from './auth-html-parser';
-import { CurlClient } from './curl-client';
+import { CurlClient, type CurlClientOptions } from './curl-client';
 import { InvalidCredentialsError, MfaCodeError, MfaCodeInvalidError } from './errors';
+import { nodeHostResolver } from './host-resolution';
 import { HttpClient } from './http-client';
 import { exchangeDiToken } from './oauth2-exchanger';
+import type { LoginOptions } from './types';
 import { GarminUrls } from './urls';
 
 // Intermediate state handed from `startAuthentication` to `completeAuthentication`.
@@ -25,8 +29,13 @@ export type AuthContext =
 export class AuthenticationService {
   // Drives the SSO flow up to (and not including) the OAuth exchange.
   // Returns either a service ticket ready for exchange, or an MFA challenge.
-  static async startAuthentication(urls: GarminUrls, username: string, password: string): Promise<AuthContext> {
-    const curl = new CurlClient();
+  static async startAuthentication(
+    urls: GarminUrls,
+    username: string,
+    password: string,
+    options: LoginOptions = {}
+  ): Promise<AuthContext> {
+    const curl = new CurlClient(undefined, AuthenticationService.curlOptions(urls, options));
     try {
       // Seed session cookies via the embed endpoint before fetching the signin form.
       await curl.get(urls.SSO_EMBED());
@@ -63,9 +72,14 @@ export class AuthenticationService {
 
   // Completes authentication by turning an AuthContext (plus an optional MFA
   // code when one is required) into a fully authenticated HttpClient.
-  static async completeAuthentication(urls: GarminUrls, context: AuthContext, mfaCode?: string): Promise<HttpClient> {
+  static async completeAuthentication(
+    urls: GarminUrls,
+    context: AuthContext,
+    mfaCode?: string,
+    options: LoginOptions = {}
+  ): Promise<HttpClient> {
     const { ticket } = context.mfaRequired
-      ? await AuthenticationService.verifyMfaCode(urls, context.cookies, mfaCode)
+      ? await AuthenticationService.verifyMfaCode(urls, context.cookies, mfaCode, options)
       : context;
 
     const { oauth2Token, diClientId } = await exchangeDiToken(urls, ticket);
@@ -74,11 +88,16 @@ export class AuthenticationService {
 
   // Resumes the SSO session with the user-supplied MFA code. Requires the
   // cookies captured by `startAuthentication` so Garmin accepts the POST.
-  private static async verifyMfaCode(urls: GarminUrls, cookies: string, mfaCode?: string): Promise<{ ticket: string }> {
+  private static async verifyMfaCode(
+    urls: GarminUrls,
+    cookies: string,
+    mfaCode: string | undefined,
+    options: LoginOptions
+  ): Promise<{ ticket: string }> {
     if (!mfaCode?.trim()) {
       throw new MfaCodeError();
     }
-    const curl = new CurlClient(cookies);
+    const curl = new CurlClient(cookies, AuthenticationService.curlOptions(urls, options));
     try {
       // Re-scrape the CSRF token from the MFA page — it rotates across requests.
       await curl.get(urls.SSO_EMBED());
@@ -109,6 +128,15 @@ export class AuthenticationService {
     } finally {
       curl.close();
     }
+  }
+
+  // Maps public LoginOptions to CurlClient options. DNS pinning defaults to
+  // Node's resolver; `resolveHost: false` disables it.
+  private static curlOptions(urls: GarminUrls, options: LoginOptions): CurlClientOptions {
+    if (options.resolveHost === false) {
+      return {};
+    }
+    return { resolveHost: options.resolveHost ?? nodeHostResolver, pinnedHosts: urls.SSO_FLOW_HOSTS() };
   }
 
   private static loginError(

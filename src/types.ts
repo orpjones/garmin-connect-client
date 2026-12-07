@@ -953,7 +953,22 @@ export type HeartRateZoneScalar = z.infer<typeof HeartRateZoneScalarSchema>;
 // Client Configuration Types
 // ============================================================================
 
-export interface GarminConnectClientConfig {
+// Resolves a hostname to one or more IP addresses (IPv4 or IPv6, unbracketed).
+export type HostResolver = (hostname: string) => Promise<string[]>;
+
+// Options that affect how the login flow reaches Garmin's SSO servers.
+export interface LoginOptions {
+  // Controls DNS resolution for the SSO login requests, which run over libcurl.
+  //   - omitted (default): hosts are resolved with Node's `dns.lookup` and
+  //     pinned into curl, bypassing libcurl's bundled c-ares resolver (which
+  //     fails in some container DNS setups).
+  //   - a function: your own resolver is used instead.
+  //   - `false`: no pinning; curl resolves hosts itself.
+  // If resolution fails for a host, curl falls back to its own resolver.
+  resolveHost?: HostResolver | false;
+}
+
+export interface GarminConnectClientConfig extends LoginOptions {
   username: string;
   password: string;
 }

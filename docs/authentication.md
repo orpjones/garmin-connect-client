@@ -16,7 +16,7 @@ The Garmin Connect authentication flow has three stages:
 
 3. **Session Persistence**
    - Store the OAuth2 token, refresh token, and session cookies
-   - On reconnect, use `createFromSession()` to restore the client without re-authenticating
+   - On reconnect, use `fromSession()` to restore the client without re-authenticating
 
 ### Key Design Decisions
 
@@ -46,6 +46,12 @@ to get past Cloudflare.
 - `node-libcurl-ja3` — libcurl-impersonate bindings, exports `Curl`, `Browser`,
   `getCurlOptionsFromBrowser`. Used for the SSO embed login steps (1–4) to get
   Chrome TLS fingerprint. No axios for those — CF will block it.
+- DNS: libcurl-impersonate ships its own c-ares resolver that reads /etc/resolv.conf
+  directly and fails against Docker's embedded DNS (127.0.0.11). `CurlClient` therefore
+  pre-resolves the request host plus `GarminUrls.SSO_FLOW_HOSTS()` (redirect targets too,
+  since curl follows redirects internally) with Node's `dns.lookup` and passes them as
+  `CURLOPT_RESOLVE` (`host:port:addr,...`, IPv6 bracketed). Overridable via
+  `LoginOptions.resolveHost`; failed lookups are omitted so curl can try its own resolver.
 - `axios` — used for the device-identity token exchange POST (step 5) and all Garmin Connect
   API calls; diauth.garmin.com and connectapi.garmin.com don't CF-block non-browser TLS.
 - `tough-cookie` — cookie jar used by `HttpClient` (post-auth API calls).
@@ -96,6 +102,10 @@ grant_type=refresh_token&refresh_token=<token>&client_id=<id>
 ```
 The `diClientId` that succeeded during initial exchange is stored in `PersistedSession`
 and reused for refresh.
+
+Failure mapping: a 400/401 from diauth means the refresh token is expired or revoked →
+`SessionExpiredError` (subclass of `NotAuthenticatedError`; the user must log in again).
+Any other failure (5xx, network) → `HttpError`, since the session may still be valid.
 
 ## GarminUrls (src/urls.ts)
 

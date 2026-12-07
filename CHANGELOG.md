@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0] - 2026-12-07
+
+### Added
+- `resolveHost` login option (`LoginOptions`, `HostResolver` types) controlling DNS resolution for the libcurl SSO login. By default, SSO hostnames are now resolved with Node's `dns.lookup` and pinned into curl via `CURLOPT_RESOLVE`, bypassing libcurl's bundled c-ares resolver. This fixes `curl error 6: Could not resolve hostname` in containers using Docker's embedded DNS (e.g. Azure App Service Linux). Pass a function to supply your own resolver, or `false` to let curl resolve hosts itself.
+- `login(pending, mfaCode, options?)` accepts `LoginOptions` when resuming an MFA login
+- `SessionExpiredError` (extends `NotAuthenticatedError`), thrown when an automatic token refresh is rejected by Garmin (400/401) because the refresh token expired or was revoked. Exposes `statusCode` and `responseData`. Callers should prompt for a fresh login.
+
+### Changed
+- Token refresh failures no longer escape as raw `AxiosError`s: a rejected refresh token throws `SessionExpiredError`, and other refresh failures (5xx, network) throw `HttpError`
+- `NotAuthenticatedError` default message now refers to `login()` instead of the removed `create()`
+
 ## [2.0.0] - 2026-04-16
 
 ### Added
