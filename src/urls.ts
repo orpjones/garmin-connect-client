@@ -12,6 +12,12 @@ export class GarminUrls {
   readonly CONNECT_API = 'https://connectapi.garmin.com';
   readonly GOLF_API_BASE = 'https://golf.garmin.com/gcs-golfcommunity/api/v2';
 
+  // Hosts the libcurl SSO flow may touch, including via followed redirects.
+  // All are pinned up front when DNS pinning is enabled (see host-resolution.ts).
+  SSO_FLOW_HOSTS(): string[] {
+    return [this.GARMIN_SSO_ORIGIN, this.SSO_BASE, this.CONNECT_WEB_SERVICE].map(url => new URL(url).hostname);
+  }
+
   // Common query parameters for the SSO embed login flow. These values are
   // reused for both the initial signin page and the MFA verification step so
   // Garmin treats both requests as part of the same embedded login widget.

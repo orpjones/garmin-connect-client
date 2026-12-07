@@ -1,7 +1,7 @@
 import nock from 'nock';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { OAuthError } from './errors';
+import { HttpError, OAuthError, SessionExpiredError } from './errors';
 import { DI_CLIENT_IDS } from './oauth-utils';
 import { exchangeDiToken, refreshDiToken } from './oauth2-exchanger';
 import { GarminUrls } from './urls';
@@ -68,5 +68,30 @@ describe('refreshDiToken', () => {
 
     expect(token.access_token).toBe('refreshed-token');
     expect(token.expires_at).toBeDefined();
+  });
+
+  it.each([400, 401])('throws SessionExpiredError when diauth rejects the refresh token (%i)', async status => {
+    nock(DIAUTH_HOST).post(DIAUTH_PATH).reply(status, { error: 'invalid_grant' });
+
+    const error = await refreshDiToken(urls, 'rt-expired', DI_CLIENT_IDS[0]).catch((error_: unknown) => error_);
+
+    expect(error).toBeInstanceOf(SessionExpiredError);
+    expect(error).toMatchObject({ statusCode: status, responseData: { error: 'invalid_grant' } });
+  });
+
+  it('throws HttpError (not SessionExpiredError) on server errors', async () => {
+    nock(DIAUTH_HOST).post(DIAUTH_PATH).reply(503, 'unavailable');
+
+    const error = await refreshDiToken(urls, 'rt-ok', DI_CLIENT_IDS[0]).catch((error_: unknown) => error_);
+
+    expect(error).toBeInstanceOf(HttpError);
+    expect(error).not.toBeInstanceOf(SessionExpiredError);
+    expect(error).toMatchObject({ statusCode: 503 });
+  });
+
+  it('throws HttpError on network failure', async () => {
+    nock(DIAUTH_HOST).post(DIAUTH_PATH).replyWithError('socket hang up');
+
+    await expect(refreshDiToken(urls, 'rt-ok', DI_CLIENT_IDS[0])).rejects.toBeInstanceOf(HttpError);
   });
 });

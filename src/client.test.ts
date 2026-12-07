@@ -7,6 +7,14 @@
 //    GARMIN_MFA_USERNAME=mfa-email@example.com
 //    GARMIN_MFA_PASSWORD=mfa-password
 //
+// OPTIONAL — session caching (avoids re-authenticating on every run):
+//    TOKEN_FILE=/path/to/session.json        # basic account session cache
+//    MFA_TOKEN_FILE=/path/to/mfa-session.json  # MFA account session cache
+//
+// If TOKEN_FILE / MFA_TOKEN_FILE is set, the test helpers write the session
+// after a successful login and fall back to the cached session if auth fails
+// (e.g. due to rate limiting). The files contain bearer tokens — do not commit them.
+//
 // NOTE: The MFA test requires console input and is automatically skipped when CI=true
 import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
@@ -19,7 +27,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 
 import { GarminConnectClientImpl } from './client';
 import { InvalidCredentialsError, NotAuthenticatedError } from './errors';
-import type { GarminConnectClient } from './types';
+import type { GarminConnectClient, PersistedSession } from './types';
 
 import { fromSession, login } from './index';
 
@@ -28,6 +36,8 @@ let GARMIN_USERNAME: string | undefined;
 let GARMIN_PASSWORD: string | undefined;
 let GARMIN_MFA_USERNAME: string | undefined;
 let GARMIN_MFA_PASSWORD: string | undefined;
+let TOKEN_FILE: string | undefined;
+let MFA_TOKEN_FILE: string | undefined;
 // Check CI status immediately (before describe blocks are registered)
 const IS_CI: boolean = process.env.CI === 'true' || process.env.CI === '1';
 const shouldRunInteractiveMFATests: boolean = !IS_CI; // Interactive MFA tests require user input and should be skipped in CI
@@ -35,6 +45,27 @@ const shouldRunInteractiveMFATests: boolean = !IS_CI; // Interactive MFA tests r
 // Shared authenticated clients - created by first test, reused by subsequent tests
 let mfaClient: GarminConnectClient | undefined;
 let basicClient: GarminConnectClient | undefined;
+
+// Reads a persisted session from a JSON file; returns undefined if the file
+// is missing or unparseable.
+function tryReadSession(filePath: string): PersistedSession | undefined {
+  try {
+    return JSON.parse(fs.readFileSync(filePath, 'utf8')) as PersistedSession;
+  } catch {
+    return undefined;
+  }
+}
+
+// Writes a persisted session to a JSON file; logs a warning on failure.
+function writeSession(filePath: string, session: PersistedSession): void {
+  try {
+    fs.writeFileSync(filePath, JSON.stringify(session, undefined, 2), 'utf8');
+  } catch (error) {
+    console.warn(
+      `Warning: failed to write session to ${filePath}: ${error instanceof Error ? error.message : String(error)}`
+    );
+  }
+}
 
 // Helper function to validate basic credentials are set
 function requireBasicCredentials(): void {
@@ -115,35 +146,57 @@ function readMfaCodeFromConsole(): Promise<string> {
   });
 }
 
-async function getAuthenticatedMfaClient(): Promise<GarminConnectClient> {
-  if (!mfaClient) {
-    const result = await login({
-      username: GARMIN_MFA_USERNAME!,
-      password: GARMIN_MFA_PASSWORD!,
-    });
-
-    if (!result.mfaRequired) {
-      throw new Error('MFA is not required for these credentials; cannot run MFA tests');
-    }
-
-    const mfaCode = await readMfaCodeFromConsole();
-    mfaClient = await login(result, mfaCode);
-  }
-  return mfaClient;
-}
-
 async function getAuthenticatedBasicClient(): Promise<GarminConnectClient> {
   if (!basicClient) {
-    const result = await login({
-      username: GARMIN_USERNAME!,
-      password: GARMIN_PASSWORD!,
-    });
-    if (result.mfaRequired) {
-      throw new Error('MFA should not be required for basic credentials');
+    try {
+      const result = await login({ username: GARMIN_USERNAME!, password: GARMIN_PASSWORD! });
+      if (result.mfaRequired) throw new Error('MFA should not be required for basic credentials');
+      basicClient = result.client;
+      if (TOKEN_FILE) {
+        writeSession(TOKEN_FILE, basicClient.getSession());
+        basicClient.onSessionUpdate(session => writeSession(TOKEN_FILE!, session));
+      }
+    } catch (loginError) {
+      const session = TOKEN_FILE ? tryReadSession(TOKEN_FILE) : undefined;
+      if (session) {
+        console.warn(
+          `Login failed (${loginError instanceof Error ? loginError.message : loginError}), falling back to TOKEN_FILE`
+        );
+        basicClient = fromSession(session);
+        basicClient.onSessionUpdate(session => writeSession(TOKEN_FILE!, session));
+      } else {
+        throw loginError;
+      }
     }
-    basicClient = result.client;
   }
   return basicClient;
+}
+
+async function getAuthenticatedMfaClient(): Promise<GarminConnectClient> {
+  if (!mfaClient) {
+    try {
+      const result = await login({ username: GARMIN_MFA_USERNAME!, password: GARMIN_MFA_PASSWORD! });
+      if (!result.mfaRequired) throw new Error('MFA is not required for these credentials; cannot run MFA tests');
+      const mfaCode = await readMfaCodeFromConsole();
+      mfaClient = await login(result, mfaCode);
+      if (MFA_TOKEN_FILE) {
+        writeSession(MFA_TOKEN_FILE, mfaClient.getSession());
+        mfaClient.onSessionUpdate(session => writeSession(MFA_TOKEN_FILE!, session));
+      }
+    } catch (loginError) {
+      const session = MFA_TOKEN_FILE ? tryReadSession(MFA_TOKEN_FILE) : undefined;
+      if (session) {
+        console.warn(
+          `MFA login failed (${loginError instanceof Error ? loginError.message : loginError}), falling back to MFA_TOKEN_FILE`
+        );
+        mfaClient = fromSession(session);
+        mfaClient.onSessionUpdate(session => writeSession(MFA_TOKEN_FILE!, session));
+      } else {
+        throw loginError;
+      }
+    }
+  }
+  return mfaClient;
 }
 
 // Test suite definitions - makes it easier to add/modify tests
@@ -361,6 +414,8 @@ describe('GarminConnectClient', () => {
     GARMIN_PASSWORD = process.env.GARMIN_PASSWORD;
     GARMIN_MFA_USERNAME = process.env.GARMIN_MFA_USERNAME;
     GARMIN_MFA_PASSWORD = process.env.GARMIN_MFA_PASSWORD;
+    TOKEN_FILE = process.env.TOKEN_FILE;
+    MFA_TOKEN_FILE = process.env.MFA_TOKEN_FILE;
 
     // Reset shared clients at the start of each test run
     mfaClient = undefined;

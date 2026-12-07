@@ -8,7 +8,7 @@
 
 import axios from 'axios';
 
-import { OAuthError } from './errors';
+import { HttpError, OAuthError, SessionExpiredError } from './errors';
 import { DI_CLIENT_IDS, DI_GRANT_TYPE, setOauth2TokenExpiresAt } from './oauth-utils';
 import { OAuth2TokenSchema, type OAuth2Token } from './types';
 import type { GarminUrls } from './urls';
@@ -47,17 +47,36 @@ export async function exchangeDiToken(urls: GarminUrls, ticket: string): Promise
   );
 }
 
+// Status codes diauth returns when a refresh token is expired, revoked or otherwise invalid.
+const REFRESH_REJECTED_STATUSES = new Set([400, 401]);
+
 // Refreshes an OAuth2 token via the device-identity endpoint using the stored client ID.
+//
+// Throws `SessionExpiredError` when diauth rejects the refresh token (400/401),
+// meaning the user must log in again. Other failures (5xx, network) throw
+// `HttpError`, since the session may still be valid and a retry may succeed.
 export async function refreshDiToken(urls: GarminUrls, refreshToken: string, diClientId: string): Promise<OAuth2Token> {
-  return postDiGrant(
-    urls,
-    {
-      grant_type: 'refresh_token',
-      refresh_token: refreshToken,
-      client_id: diClientId,
-    },
-    diClientId
-  );
+  try {
+    return await postDiGrant(
+      urls,
+      {
+        grant_type: 'refresh_token',
+        refresh_token: refreshToken,
+        client_id: diClientId,
+      },
+      diClientId
+    );
+  } catch (error) {
+    if (!axios.isAxiosError(error)) {
+      throw error;
+    }
+    const status = error.response?.status;
+    const data: unknown = error.response?.data;
+    if (status !== undefined && REFRESH_REJECTED_STATUSES.has(status)) {
+      throw new SessionExpiredError(undefined, status, data);
+    }
+    throw new HttpError(`Token refresh failed: ${error.message}`, status, error.response?.statusText, data);
+  }
 }
 
 async function postDiGrant(

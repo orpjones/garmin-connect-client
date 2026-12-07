@@ -13,12 +13,29 @@ import * as path from 'node:path';
 import { Browser, curly, type CurlyFunction } from 'node-libcurl-ja3';
 
 import { HttpError } from './errors';
+import { buildCurlResolveEntries } from './host-resolution';
+import type { HostResolver } from './types';
+
+export interface CurlClientOptions {
+  // When set, hostnames are resolved with this function and pinned into curl
+  // via CURLOPT_RESOLVE instead of using libcurl's bundled resolver.
+  resolveHost?: HostResolver;
+  // Hosts to pin in addition to each request's own host. Because curl follows
+  // redirects internally, any host a redirect may land on must be pinned up front.
+  pinnedHosts?: readonly string[];
+}
 
 export class CurlClient {
   private readonly cookieFile: string;
   private readonly client: CurlyFunction;
+  private readonly resolveHost?: HostResolver;
+  private readonly pinnedHosts: readonly string[];
+  // Resolved CURLOPT_RESOLVE entries per host, cached for this client's lifetime.
+  private readonly resolveCache = new Map<string, Promise<string[]>>();
 
-  constructor(serializedCookies?: string) {
+  constructor(serializedCookies?: string, options: CurlClientOptions = {}) {
+    this.resolveHost = options.resolveHost;
+    this.pinnedHosts = options.pinnedHosts ?? [];
     this.cookieFile = path.join(os.tmpdir(), `garmin-curl-${crypto.randomUUID()}.cookies`);
     if (serializedCookies && serializedCookies.length > 0) {
       fs.writeFileSync(this.cookieFile, serializedCookies, 'utf8');
@@ -80,7 +97,13 @@ export class CurlClient {
     if (options.body !== undefined) {
       curlOptions.postFields = options.body;
     }
+    const resolveEntries = await this.resolveEntriesFor(url);
+    if (resolveEntries.length > 0) {
+      curlOptions.resolve = resolveEntries;
+    }
 
+    // Note: call via property access, never `.bind` — curly exposes every HTTP
+    // method as a property, including BIND, so `curly.bind(x)` sends a request.
     const response = await this.client[method]<Buffer>(url, curlOptions);
     const body = Buffer.isBuffer(response.data) ? response.data.toString('utf8') : String(response.data);
 
@@ -100,5 +123,27 @@ export class CurlClient {
       );
     }
     return body;
+  }
+
+  // Returns CURLOPT_RESOLVE entries for the request's host plus all pinned
+  // hosts, or [] when no resolver is configured. Failed lookups are dropped so
+  // curl can still try its own resolver.
+  private async resolveEntriesFor(url: string): Promise<string[]> {
+    const resolver = this.resolveHost;
+    if (!resolver) {
+      return [];
+    }
+    const hosts = new Set([new URL(url).hostname, ...this.pinnedHosts]);
+    const perHost = await Promise.all(
+      [...hosts].map(host => {
+        let entries = this.resolveCache.get(host);
+        if (!entries) {
+          entries = buildCurlResolveEntries([host], resolver);
+          this.resolveCache.set(host, entries);
+        }
+        return entries;
+      })
+    );
+    return perHost.flat();
   }
 }

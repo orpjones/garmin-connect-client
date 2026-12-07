@@ -27,6 +27,8 @@ export type {
   GolfRoundsPage,
   GarminConnectClient,
   GarminConnectClientConfig,
+  HostResolver,
+  LoginOptions,
   PersistedSession,
   HeartRate,
   HeartRateZoneScalar,
@@ -124,6 +126,7 @@ export {
   OAuthError,
   OAuthIdentityError,
   OAuthTokenError,
+  SessionExpiredError,
 } from './errors';
 
 // Sleep service
@@ -131,7 +134,7 @@ export * from './sleep';
 
 import { AuthenticationService } from './authentication-service';
 import { GarminConnectClientImpl } from './client';
-import type { GarminConnectClient, GarminConnectClientConfig, PersistedSession } from './types';
+import type { GarminConnectClient, GarminConnectClientConfig, LoginOptions, PersistedSession } from './types';
 import { GarminUrls } from './urls';
 
 // Result of the initial `login(config)` call. Either the login completed
@@ -165,28 +168,35 @@ function isMfaPending(value: GarminConnectClientConfig | MfaPending): value is M
 // Call 2 — resume an MFA-pending login: pass the `MfaPending` value returned
 // by call 1 together with the MFA code. Throws `MfaCodeInvalidError` on a bad
 // code, `InvalidCredentialsError` on any other signin failure.
+//
+// `MfaPending` is plain data (safe to serialize between requests), so login
+// options such as `resolveHost` are not carried in it: pass them again as the
+// third argument when resuming.
 export function login(config: GarminConnectClientConfig): Promise<LoginResult>;
-export function login(pending: MfaPending, mfaCode: string): Promise<GarminConnectClient>;
+export function login(pending: MfaPending, mfaCode: string, options?: LoginOptions): Promise<GarminConnectClient>;
 export async function login(
   configOrPending: GarminConnectClientConfig | MfaPending,
-  mfaCode?: string
+  mfaCode?: string,
+  options?: LoginOptions
 ): Promise<LoginResult | GarminConnectClient> {
   const urls = new GarminUrls();
 
   if (isMfaPending(configOrPending)) {
-    const httpClient = await AuthenticationService.completeAuthentication(urls, configOrPending, mfaCode);
+    const httpClient = await AuthenticationService.completeAuthentication(urls, configOrPending, mfaCode, options);
     return GarminConnectClientImpl.fromHttpClient(httpClient, urls);
   }
 
+  const loginOptions: LoginOptions = { resolveHost: configOrPending.resolveHost };
   const context = await AuthenticationService.startAuthentication(
     urls,
     configOrPending.username,
-    configOrPending.password
+    configOrPending.password,
+    loginOptions
   );
   if (context.mfaRequired) {
     return { mfaRequired: true, cookies: context.cookies };
   }
-  const httpClient = await AuthenticationService.completeAuthentication(urls, context);
+  const httpClient = await AuthenticationService.completeAuthentication(urls, context, undefined, loginOptions);
   return { mfaRequired: false, client: GarminConnectClientImpl.fromHttpClient(httpClient, urls) };
 }
 

@@ -59,10 +59,32 @@ export class CsrfTokenError extends AuthenticationError {
  * Thrown when a request is made without authentication or session has expired
  */
 export class NotAuthenticatedError extends AuthenticationError {
-  constructor(message: string = 'Client is not authenticated. Call create() first.') {
+  constructor(message: string = 'Client is not authenticated. Call login() first.') {
     super(message);
     this.name = 'NotAuthenticatedError';
     Object.setPrototypeOf(this, NotAuthenticatedError.prototype);
+  }
+}
+
+/**
+ * Thrown when an automatic token refresh is rejected because the refresh token
+ * has expired or been revoked. The persisted session is no longer usable; the
+ * user must log in again.
+ */
+export class SessionExpiredError extends NotAuthenticatedError {
+  public readonly statusCode?: number;
+  public readonly responseData?: unknown;
+
+  constructor(
+    message: string = 'Session expired: refresh token was rejected. Log in again.',
+    statusCode?: number,
+    responseData?: unknown
+  ) {
+    super(message);
+    this.name = 'SessionExpiredError';
+    this.statusCode = statusCode;
+    this.responseData = responseData;
+    Object.setPrototypeOf(this, SessionExpiredError.prototype);
   }
 }
 
